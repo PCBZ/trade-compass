@@ -30,6 +30,7 @@ from jinja2 import Environment, FileSystemLoader, Template, select_autoescape
 from markupsafe import Markup
 
 from ..tools.portfolio_api import get_report, get_reports
+from ..auth import scheduler_only
 from .deps import Chat, telegram_chat
 from .handlers import _esc
 
@@ -111,7 +112,7 @@ def format_summary(report: dict, link: str | None) -> str:
     return "\n".join(text)
 
 
-@report_router.post("/report")
+@report_router.post("/report", dependencies=[Depends(scheduler_only)])
 async def send_report(request: Request, chat: Chat = Depends(telegram_chat)) -> dict:
     """Triggered by Cloud Scheduler. Sends today's summary, or says there is none."""
     today = datetime.now(_ET).date().isoformat()

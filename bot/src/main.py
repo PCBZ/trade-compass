@@ -5,6 +5,7 @@ FastAPI server with these endpoints:
   POST /webhook  — Telegram webhook (user messages)
   POST /push     — Cloud Scheduler active push notifications
   POST /report   — Cloud Scheduler: the paper-trading experiment's daily summary
+                   (both accept only Cloud Scheduler's signed calls)
   GET  /reports/{experiment_id}/{trade_date}?sig= — the full report it links to
 """
 

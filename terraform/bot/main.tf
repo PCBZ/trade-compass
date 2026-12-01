@@ -61,6 +61,21 @@ resource "google_service_account" "bot" {
   display_name = "trade-compass Bot Cloud Run SA"
 }
 
+# Cloud Scheduler signs its calls to /push and /report as this account, and the
+# bot accepts those routes from no one else (#101). It needs no roles: the
+# service is public, so the bot checks the token itself. The deployer's
+# project-wide iam.serviceAccountUser lets it attach the account to the jobs.
+resource "google_service_account" "scheduler" {
+  account_id   = "trade-compass-scheduler"
+  display_name = "trade-compass Cloud Scheduler caller"
+}
+
+locals {
+  # What the tokens are issued for. A fixed name rather than the service URL,
+  # which the service's own settings cannot refer to.
+  scheduler_audience = "trade-compass-bot-scheduled"
+}
+
 resource "google_artifact_registry_repository_iam_member" "bot_image_pull" {
   location   = var.region
   repository = "trade-compass"
@@ -238,6 +253,16 @@ resource "google_cloud_run_v2_service" "bot" {
       }
 
       env {
+        name  = "SCHEDULER_AUDIENCE"
+        value = local.scheduler_audience
+      }
+
+      env {
+        name  = "SCHEDULER_CALLER_ID"
+        value = google_service_account.scheduler.unique_id
+      }
+
+      env {
         name  = "SEC_CONTACT"
         value = var.sec_contact
       }
@@ -276,6 +301,8 @@ resource "google_cloud_run_v2_service" "bot" {
 }
 
 # ── Allow unauthenticated (Telegram webhook needs public access) ──────────────
+# So Cloud Run checks no caller. /push and /report check Scheduler's token in
+# the bot instead (see the scheduler account above).
 resource "google_cloud_run_v2_service_iam_member" "public" {
   name     = google_cloud_run_v2_service.bot.name
   location = var.region
@@ -320,6 +347,11 @@ resource "google_cloud_scheduler_job" "push" {
     headers = {
       "Content-Type" = "application/json"
     }
+
+    oidc_token {
+      service_account_email = google_service_account.scheduler.email
+      audience              = local.scheduler_audience
+    }
   }
 
   depends_on = [google_cloud_run_v2_service.bot]
@@ -338,6 +370,11 @@ resource "google_cloud_scheduler_job" "report" {
   http_target {
     http_method = "POST"
     uri         = "${google_cloud_run_v2_service.bot.uri}/report"
+
+    oidc_token {
+      service_account_email = google_service_account.scheduler.email
+      audience              = local.scheduler_audience
+    }
   }
 
   depends_on = [google_cloud_run_v2_service.bot]

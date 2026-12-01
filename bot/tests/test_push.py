@@ -7,6 +7,12 @@ Requires in bot/.env:
   BOT_URL  — deployed Cloud Run bot URL
   API_URL  — deployed Cloud Run API URL
   API_KEY  — API key
+  BOT_ID_TOKEN — /push takes only Cloud Scheduler's signed calls (#101). Mint
+                 one as the Scheduler's account (needs Service Account Token
+                 Creator on it):
+                   gcloud auth print-identity-token \
+                     --impersonate-service-account=trade-compass-scheduler@PROJECT.iam.gserviceaccount.com \
+                     --audiences=trade-compass-bot-scheduled
 
 Run:
     cd trade-compass
@@ -25,6 +31,7 @@ BOT_URL     = os.environ.get("BOT_URL", "").rstrip("/")
 API_URL     = os.environ.get("API_URL", "").rstrip("/")
 API_KEY     = os.environ.get("API_KEY", "")
 API_HEADERS = {"X-API-Key": API_KEY}
+BOT_HEADERS = {"Authorization": f"Bearer {os.environ.get('BOT_ID_TOKEN', '')}"}
 
 TEST_HOLDINGS = [
     {
@@ -68,6 +75,7 @@ async def test_push_post_market():
         resp = await client.post(
             f"{BOT_URL}/push",
             json={"type": "post_market"},
+            headers=BOT_HEADERS,
             timeout=120,
         )
     data = resp.json()

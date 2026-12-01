@@ -8,7 +8,8 @@ saving, so these hold all year):
   afternoon    2:30 PM  — afternoon check
   post_market  4:05 PM  — closing summary
 
-Cloud Scheduler POSTs to /push with body: {"type": "pre_market"}
+Cloud Scheduler POSTs to /push with body: {"type": "pre_market"}, signed with
+its own Google ID token; any other caller is refused (see auth.scheduler_only).
 TELEGRAM_CHAT_ID must be set in environment (your personal chat ID).
 """
 
@@ -16,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from ..graph.workflow import graph
+from ..auth import scheduler_only
 from .deps import Chat, telegram_chat
 from .handlers import _format_portfolio_summary, _get_initial_state
 
@@ -34,7 +36,7 @@ class PushRequest(BaseModel):
     type: str
 
 
-@push_router.post("/push")
+@push_router.post("/push", dependencies=[Depends(scheduler_only)])
 async def push(
     request: Request, body: PushRequest, chat: Chat = Depends(telegram_chat)
 ) -> dict:

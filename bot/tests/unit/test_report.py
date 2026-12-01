@@ -9,6 +9,7 @@ import pytest
 from fastapi import FastAPI
 
 from src.tg import report as report_module
+from src.auth import scheduler_only
 from src.tg.deps import Chat, telegram_chat
 from src.tools import portfolio_api
 
@@ -176,6 +177,7 @@ def endpoint(monkeypatch, api, bot):
     monkeypatch.setenv("REPORT_LINK_KEY", _KEY)
     app = FastAPI()
     app.include_router(report_module.report_router)
+    app.dependency_overrides[scheduler_only] = lambda: None  # tested on its own
     app.dependency_overrides[telegram_chat] = lambda: Chat(bot=bot, chat_id="42")
     return _RealClient(transport=httpx.ASGITransport(app=app), base_url="http://bot")
 
@@ -227,7 +229,8 @@ async def test_an_unreadable_report_still_sends_a_line(endpoint, api, bot):
 async def test_a_missing_chat_id_is_a_500(api, monkeypatch):
     monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
     app = FastAPI()
-    app.include_router(report_module.report_router)  # the real dependency
+    app.include_router(report_module.report_router)  # the real chat dependency
+    app.dependency_overrides[scheduler_only] = lambda: None
     transport = httpx.ASGITransport(app=app)
     async with _RealClient(transport=transport, base_url="http://bot") as client:
         r = await client.post("/report")
