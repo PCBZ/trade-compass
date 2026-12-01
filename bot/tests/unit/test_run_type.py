@@ -22,7 +22,8 @@ import src.graph.workflow as workflow
 from src.agents.portfolio import portfolio_agent
 from src.state import AnalysisState, RunType
 from src.tg import handlers, push
-from src.tg.deps import Chat, scheduler_only, telegram_chat
+from src.auth import scheduler_only
+from src.tg.deps import Chat, telegram_chat
 
 
 class _Recorder:

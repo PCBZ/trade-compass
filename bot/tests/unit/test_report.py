@@ -9,7 +9,8 @@ import pytest
 from fastapi import FastAPI
 
 from src.tg import report as report_module
-from src.tg.deps import Chat, scheduler_only, telegram_chat
+from src.auth import scheduler_only
+from src.tg.deps import Chat, telegram_chat
 from src.tools import portfolio_api
 
 # The fake API replaces httpx.AsyncClient; the test's own client must not be it.

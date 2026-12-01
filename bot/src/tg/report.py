@@ -30,7 +30,8 @@ from jinja2 import Environment, FileSystemLoader, Template, select_autoescape
 from markupsafe import Markup
 
 from ..tools.portfolio_api import get_report, get_reports
-from .deps import Chat, scheduler_only, telegram_chat
+from ..auth import scheduler_only
+from .deps import Chat, telegram_chat
 from .handlers import _esc
 
 log = logging.getLogger(__name__)

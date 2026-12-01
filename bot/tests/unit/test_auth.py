@@ -19,7 +19,8 @@ from fastapi import FastAPI
 from google.auth import crypt, jwt
 from google.auth import exceptions as google_auth_errors
 
-from src.tg import deps, handlers, push
+from src import auth
+from src.tg import handlers, push
 from src.tg import report as report_module
 from src.tg.deps import Chat, telegram_chat
 
@@ -71,7 +72,7 @@ def google(monkeypatch):
             raise google_auth_errors.TransportError("connection refused")
         return SimpleNamespace(status=200, data=json.dumps({_KID: _GOOGLE_PUBLIC}).encode())
 
-    monkeypatch.setattr(deps, "_transport", fetch)
+    monkeypatch.setattr(auth, "_transport", fetch)
     monkeypatch.setenv("SCHEDULER_AUDIENCE", _AUDIENCE)
     monkeypatch.setenv("SCHEDULER_CALLER_ID", _CALLER)
     return state
@@ -258,6 +259,6 @@ def test_only_the_scheduled_routes_check_the_caller(monkeypatch):
         for router in (webhook_router, push.push_router, report_module.report_router)
         for route in router.routes
         if isinstance(route, APIRoute)
-        and any(d.dependency is deps.scheduler_only for d in route.dependencies)
+        and any(d.dependency is auth.scheduler_only for d in route.dependencies)
     }
     assert checked == {"/push", "/report"}
