@@ -22,7 +22,7 @@ import src.graph.workflow as workflow
 from src.agents.portfolio import portfolio_agent
 from src.state import AnalysisState, RunType
 from src.tg import handlers, push
-from src.tg.deps import Chat, telegram_chat
+from src.tg.deps import Chat, scheduler_only, telegram_chat
 
 
 class _Recorder:
@@ -57,6 +57,7 @@ def push_client(monkeypatch, no_api):
     monkeypatch.setattr(push, "graph", recorder)
     app = FastAPI()
     app.include_router(push.push_router)
+    app.dependency_overrides[scheduler_only] = lambda: None  # tested on its own
     app.dependency_overrides[telegram_chat] = lambda: Chat(bot=None, chat_id="1")
     client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -108,6 +109,7 @@ async def test_a_push_without_a_chat_id_is_a_500(monkeypatch):
     monkeypatch.setattr(push, "graph", recorder)
     app = FastAPI()
     app.include_router(push.push_router)
+    app.dependency_overrides[scheduler_only] = lambda: None
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
