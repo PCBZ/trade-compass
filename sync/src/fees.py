@@ -19,6 +19,7 @@ change; the defaults are the schedule as of 2026-12-01.
 
 from __future__ import annotations
 
+import bisect
 import math
 import os
 from dataclasses import dataclass
@@ -84,15 +85,10 @@ def shares_within(budget: float, price: float, schedule: Schedule | None = None)
     if budget <= 0 or price <= 0:
         return 0
 
-    def fits(qty: int) -> bool:
-        return qty * price + order_fee("BUY", qty, price, schedule) <= budget
+    def cost(qty: int) -> float:
+        return qty * price + order_fee("BUY", qty, price, schedule)
 
-    # The cost only grows with the shares, so a binary search finds the most.
-    lo, hi = 0, math.floor(budget / price)
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if fits(mid):
-            lo = mid
-        else:
-            hi = mid - 1
-    return lo
+    # The cost only grows with the shares, so bisect finds the first count
+    # that costs too much; one fewer is the most that fits. 0 always fits.
+    counts = range(math.floor(budget / price) + 1)
+    return bisect.bisect_right(counts, budget, key=cost) - 1
