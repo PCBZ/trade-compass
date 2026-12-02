@@ -8,8 +8,9 @@ account against them, then acts on any high BUY or SELL verdict from today
 that it has not acted on yet, oldest first:
 
 - SELL sells every share held.
-- BUY spends the experiment's remaining cash on whole shares, keeping a small
-  buffer for price movement and fees.
+- BUY spends the experiment's remaining cash on whole shares, after their
+  fees and a small buffer for price movement.
+- Each filled order is charged Moomoo Canada's fees (fees.py).
 - Each verdict is acted on at most once, under a key that is also the order's
   remark in OpenD, so an order sent but not recorded is found, not resent.
 - One order is in flight at a time, so a BUY sees an earlier SELL's proceeds.
@@ -32,15 +33,13 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from futu import RET_OK, OpenQuoteContext, OpenSecTradeContext, TrdMarket
 
+import fees
 import main as sync
 from paper import _DONE, NotSimulatedError, SimulatedAccount
 from seed import ExperimentApi
 
 log = logging.getLogger("execute")
 
-# Charged to the cash record per filled order. Whether the simulated account
-# reports fees is unverified, so this stands in for the real account's fee.
-FEE_PER_ORDER = float(os.getenv("PAPER_FEE_PER_ORDER", "0"))
 # A BUY spends at most this much less than all the cash, so a market order
 # filling a little above the snapshot price cannot overdraw it.
 _CASH_BUFFER = 0.01
@@ -178,7 +177,11 @@ def _apply(order: dict, info: dict) -> None:
     order["dealt_qty"] = info["dealt_qty"]
     order["dealt_avg_price"] = info["dealt_avg_price"] or None
     if info["done"] and info["dealt_qty"]:
-        order["fee"] = FEE_PER_ORDER
+        # The simulated account's own fees are not relied on: the real
+        # account's schedule is charged, on what filled, at the fill price.
+        order["fee"] = fees.order_fee(
+            order["side"], info["dealt_qty"], info["dealt_avg_price"]
+        )
 
 
 def reconcile(api, account, ledger: list[dict], today: str) -> set[str]:
@@ -235,8 +238,7 @@ def _size(verdict, held, cash, quotes, now) -> tuple[int, float | None, str, str
     if age > _STALE_AFTER:
         return 0, quote["price"], _WAITING, f"price snapshot is {age} old"
     price = quote["price"]
-    budget = (cash - FEE_PER_ORDER) * (1 - _CASH_BUFFER)
-    qty = math.floor(budget / price) if budget > 0 else 0
+    qty = fees.shares_within(cash * (1 - _CASH_BUFFER), price)
     if qty < 1:
         return 0, price, _SKIPPED, f"cash {cash:.2f} buys no whole share at {price:.2f}"
     return qty, price, "", ""
