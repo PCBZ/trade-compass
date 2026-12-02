@@ -513,7 +513,7 @@ def test_a_large_order_pays_by_the_share():
     qty = account.sent[0][2]
     order = api.ledger["tc-2026-11-16-morning-NVDA"]
     assert qty == 1979  # 1979 * 50 + 19.59 fits in 99,000; 1980 shares do not
-    assert order["fee"] == 9.70 + 9.90  # 1979 * 0.0049 and 1979 * 0.005, rounded
+    assert order["fee"] == 19.60  # 1979 shares: 9.70 + 9.90
 
 
 def test_fees_are_charged_once_the_order_is_done():
@@ -525,6 +525,24 @@ def test_fees_are_charged_once_the_order_is_done():
     account.fill_now("101", price=100.0)
     _run(api, account)
     assert api.ledger["tc-2026-11-16-morning-NVDA"]["fee"] == 1.99
+
+
+def test_a_partly_filled_order_pays_on_what_filled():
+    api = FakeApi(_experiment(seed_cash=100_000.0), [_verdict("NVDA", "BUY")])
+    account = FakeAccount(stay_open={"NVDA"})
+    _run(api, account, quotes=_quotes({"NVDA": 50.0}))
+    assert account.sent[0][2] == 1979
+
+    # Cancelled with 300 of the 1979 shares filled.
+    account.by_id["101"].update(
+        status="CANCELLED_PART", done=True, dealt_qty=300.0, dealt_avg_price=50.0
+    )
+    account.held["NVDA"] = 300.0
+    _run(api, account, quotes=_quotes({"NVDA": 50.0}))
+
+    order = api.ledger["tc-2026-11-16-morning-NVDA"]
+    assert order["fee"] == 2.97  # 300 shares: 1.47 + 1.50, not on the 1979 ordered
+    assert api.experiment["cash"] == round(100_000.0 - 300 * 50.0 - 2.97, 2)
 
 
 # ── After a crash or a timeout ────────────────────────────────────────────────
