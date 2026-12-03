@@ -143,3 +143,51 @@ async def test_the_model_that_raised_last_decides_which_error_surfaces(scripted)
 
     with pytest.raises(KeyError):
         await ainvoke_with_fallback("p", object, preferred=ids[0])
+
+
+# ── One request per model ────────────────────────────────────────────────────
+#
+# The free tier caps requests per model per day, so every retry competes with
+# the next real call for the same budget. Nothing retries: not this module, and
+# not the SDK underneath it.
+
+
+class _ProviderError(Exception):
+    """A provider error shaped like the SDK's: status on the exception."""
+
+    def __init__(self, status_code: int):
+        super().__init__(f"Error code: {status_code} - upstream said so")
+        self.status_code = status_code
+
+
+def test_the_sdk_does_not_retry_underneath_the_wrapper(monkeypatch):
+    """Left on, the SDK retries 408, 409, 429 and 5xx twice, putting three
+    requests behind every call here — against the cap that is the whole
+    problem, and re-asking a quota already known to be gone.
+
+    Builds a real client; no request is made, only its retry count read.
+    """
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    assert llm.get_llm(get_model_ids()[0]).max_retries == 0
+
+
+async def test_a_busy_model_is_not_asked_again_but_handed_over(scripted):
+    """A 5xx would often clear on a second ask, but that ask costs the same as
+    trying a model whose quota is untouched. The chain is the retry."""
+    first, second = get_model_ids()[:2]
+    scripted.outcomes[first] = _ProviderError(503)
+
+    result = await ainvoke_with_fallback("p", object, preferred=first)
+
+    assert result == f"answer from {second}"
+    assert scripted == [first, second]  # one request each, no repeat
+
+
+async def test_a_quota_failure_hands_over_on_the_first_request_too(scripted):
+    first, second = get_model_ids()[:2]
+    scripted.outcomes[first] = _ProviderError(429)
+
+    result = await ainvoke_with_fallback("p", object, preferred=first)
+
+    assert result == f"answer from {second}"
+    assert scripted == [first, second]

@@ -5,7 +5,9 @@ Available models are defined in bot/config.json.
 Default model is whichever entry has "default": true in config.json.
 
 The free tier is rate-limited per model, so one model can answer 429 while
-another still has quota — hence `ainvoke_with_fallback`.
+another still has quota — hence `ainvoke_with_fallback`. Nothing is retried,
+by this module or by the SDK underneath it: the cap is on requests, so a retry
+competes with the next real call for the same budget.
 """
 
 import logging
@@ -44,6 +46,12 @@ def get_llm(
         openai_api_key=os.environ.get("GEMINI_API_KEY", ""),
         openai_api_base=get_llm_base_url(),
         temperature=0.2,  # low temperature for consistent financial analysis
+        # The SDK retries 408, 409, 429 and 5xx twice of its own accord, which
+        # put three HTTP requests behind every call this wrapper made. The free
+        # tier caps requests per model per day, so those were spent against the
+        # binding constraint — a 429 re-asked twice against a quota already
+        # known to be gone. One ask per model, and the chain does the rest.
+        max_retries=0,
     )
 
     if output_schema is not None:
@@ -62,7 +70,7 @@ def _fallback_order(preferred: str | None) -> list[str]:
     """
     ids = get_model_ids()
     if preferred and preferred not in ids:
-        log.info("ignoring saved model %s: not configured", preferred)
+        log.warning("ignoring saved model %s: not configured", preferred)
         preferred = None
     preferred = preferred or get_default_model_id()
     return [preferred] + [m for m in ids if m != preferred]
@@ -75,9 +83,14 @@ async def ainvoke_with_fallback(
 ) -> Any:
     """Invoke the preferred model, falling through the rest if it fails.
 
-    Retrying the same model is usually pointless: an exhausted free-tier quota
-    stays exhausted until it resets, and a retired model answers 404 forever.
-    Another model's quota is the thing likely to work right now.
+    One request per model, and no retry of any kind. The free tier caps
+    requests per model per day, so a retry is a request spent against the same
+    budget that is already the binding constraint — and the chain is itself the
+    retry: a failure moves to a model whose quota is untouched.
+
+    The SDK's own retries are disabled in get_llm for the same reason. Leaving
+    them on put three requests behind every call here, which is most of why the
+    daily quota ran out as early as it did.
 
     Raises the last error if every configured model fails.
     """

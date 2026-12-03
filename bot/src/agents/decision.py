@@ -8,6 +8,7 @@ inputs are point-in-time and cannot be reconstructed later, hence capturing
 them as they happen.
 """
 
+import logging
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -16,6 +17,8 @@ from ..state import AnalysisState
 from ..tools.eval_log import log_decision
 from ..tools.llm import ainvoke_with_fallback
 from ..tools.prompt import build_decision_prompt
+
+log = logging.getLogger(__name__)
 
 
 # ── Structured output schema ──────────────────────────────────────────────────
@@ -111,10 +114,16 @@ async def decision_agent(state: AnalysisState) -> dict:
         decision = result.model_dump()
 
     except Exception as exc:
+        # The repr of a provider error carries a JSON blob and a stack of
+        # wrapper types. It used to be rendered straight into the Telegram
+        # message as the thesis; the detail belongs in the logs, and the user
+        # gets something they can act on.
+        log.warning("%s: decision failed: %r", ticker, exc)
         decision = {
             "verdict": "INSUFFICIENT_DATA",
             "confidence": "low",
-            "thesis": f"Analysis failed: {exc}",
+            "thesis": "Could not analyse this one right now — the model provider "
+            "was unavailable. Try again in a few minutes.",
             "key_assumptions": [],
             "stop_loss": None,
             "target_price": None,
