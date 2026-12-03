@@ -172,6 +172,8 @@ Tests:
 ```bash
 cd api && pytest tests/ -v
 cd bot && pytest tests/unit tests/integration -v --cov=src --cov-report=term-missing
+cd sync && pytest tests -v
+bats sync/tests   # the VM's release scripts; brew install bats-core
 ```
 
 CI runs these offline. The `bot/tests/test_*.py` files call the real APIs and need a
