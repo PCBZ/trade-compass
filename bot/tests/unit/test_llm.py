@@ -82,12 +82,7 @@ def scripted(monkeypatch):
 
     def fake_get_llm(model, output_schema):
         calls.append(model)
-        outcome = calls.outcomes.get(model, f"answer from {model}")
-        if isinstance(outcome, list):
-            # A list is consumed one call at a time, so a model can fail and
-            # then answer — which is what a retried 5xx looks like.
-            outcome = outcome.pop(0) if outcome else f"answer from {model}"
-        return _FakeClient(outcome)
+        return _FakeClient(calls.outcomes.get(model, f"answer from {model}"))
 
     monkeypatch.setattr(llm, "get_llm", fake_get_llm)
     return calls
@@ -150,11 +145,11 @@ async def test_the_model_that_raised_last_decides_which_error_surfaces(scripted)
         await ainvoke_with_fallback("p", object, preferred=ids[0])
 
 
-# ── Transient 5xx vs quota ────────────────────────────────────────────────────
+# ── One request per model ────────────────────────────────────────────────────
 #
-# The provider's 5xx is capacity and clears by itself; a 429 does not. Falling
-# through on a 5xx spends another model's quota on a failure that would have
-# cleared, so the two must not be handled the same way.
+# The free tier caps requests per model per day, so every retry competes with
+# the next real call for the same budget. Nothing retries: not this module, and
+# not the SDK underneath it.
 
 
 class _ProviderError(Exception):
@@ -165,62 +160,30 @@ class _ProviderError(Exception):
         self.status_code = status_code
 
 
-@pytest.fixture
-def instant(monkeypatch):
-    """Drop the retry pause so the tests do not wait on it."""
-    monkeypatch.setattr(llm, "_RETRY_DELAY", 0)
-
-
 def test_the_sdk_does_not_retry_underneath_the_wrapper(monkeypatch):
-    """The SDK retries 429 and 5xx twice by default, which put three requests
-    behind every call and re-asked a quota already known to be gone.
+    """Left on, the SDK retries 408, 409, 429 and 5xx twice, putting three
+    requests behind every call here — against the cap that is the whole
+    problem, and re-asking a quota already known to be gone.
 
-    Builds a real client — no request is made, only its retry count read.
+    Builds a real client; no request is made, only its retry count read.
     """
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     assert llm.get_llm(get_model_ids()[0]).max_retries == 0
 
 
-def test_a_status_on_the_exception_is_used():
-    assert llm._status_of(_ProviderError(503)) == 503
-
-
-def test_a_status_only_in_the_message_is_still_found():
-    """A wrapped or re-raised error may carry the code in its text alone."""
-    assert llm._status_of(RuntimeError("Error code: 503 - high demand")) == 503
-
-
-def test_an_error_with_no_status_anywhere_reads_as_none():
-    assert llm._status_of(RuntimeError("connection reset")) is None
-
-
-async def test_a_transient_failure_retries_the_same_model(scripted, instant, caplog):
-    first = get_model_ids()[0]
-    scripted.outcomes[first] = [_ProviderError(503)]  # then it answers
-
-    with caplog.at_level(logging.WARNING):
-        result = await ainvoke_with_fallback("p", object, preferred=first)
-
-    assert result == f"answer from {first}"
-    assert scripted == [first, first]  # retried, never fell through
-    assert "retrying it" in caplog.text
-    assert "answered on retry" in caplog.text
-
-
-async def test_a_transient_failure_that_persists_falls_through_after_one_retry(
-    scripted, instant
-):
+async def test_a_busy_model_is_not_asked_again_but_handed_over(scripted):
+    """A 5xx would often clear on a second ask, but that ask costs the same as
+    trying a model whose quota is untouched. The chain is the retry."""
     first, second = get_model_ids()[:2]
     scripted.outcomes[first] = _ProviderError(503)
 
     result = await ainvoke_with_fallback("p", object, preferred=first)
 
     assert result == f"answer from {second}"
-    assert scripted == [first, first, second]  # one retry, then the next model
+    assert scripted == [first, second]  # one request each, no repeat
 
 
-async def test_a_quota_failure_falls_through_without_retrying(scripted, instant):
-    """429 means the quota is gone until it resets; asking again wastes a call."""
+async def test_a_quota_failure_hands_over_on_the_first_request_too(scripted):
     first, second = get_model_ids()[:2]
     scripted.outcomes[first] = _ProviderError(429)
 
@@ -228,56 +191,3 @@ async def test_a_quota_failure_falls_through_without_retrying(scripted, instant)
 
     assert result == f"answer from {second}"
     assert scripted == [first, second]
-
-
-async def test_a_retired_model_falls_through_without_retrying(scripted, instant):
-    first, second = get_model_ids()[:2]
-    scripted.outcomes[first] = _ProviderError(404)
-
-    await ainvoke_with_fallback("p", object, preferred=first)
-
-    assert scripted == [first, second]
-
-
-async def test_every_model_running_hot_retries_each_once_then_raises(scripted, instant):
-    ids = get_model_ids()
-    for m in ids:
-        scripted.outcomes[m] = _ProviderError(503)
-
-    with pytest.raises(_ProviderError):
-        await ainvoke_with_fallback("p", object, preferred=ids[0])
-
-    assert scripted == [m for m in ids for _ in range(2)]
-
-
-class _Dropped(Exception):
-    """A transport failure, shaped like the SDK's: no HTTP status at all."""
-
-
-_Dropped.__name__ = "APIConnectionError"
-
-
-def test_a_transport_failure_counts_as_transient_though_it_has_no_status():
-    exc = _Dropped("connection reset")
-    assert llm._status_of(exc) is None
-    assert llm._is_transient(exc)
-
-
-def test_a_quota_failure_is_not_transient():
-    assert not llm._is_transient(_ProviderError(429))
-
-
-def test_a_plain_error_is_not_transient():
-    assert not llm._is_transient(RuntimeError("something else"))
-
-
-async def test_a_transport_failure_retries_the_same_model(scripted, instant):
-    """It lost the SDK's retry when max_retries went to 0, so the wrapper owes
-    it one."""
-    first = get_model_ids()[0]
-    scripted.outcomes[first] = [_Dropped("connection reset")]
-
-    result = await ainvoke_with_fallback("p", object, preferred=first)
-
-    assert result == f"answer from {first}"
-    assert scripted == [first, first]
