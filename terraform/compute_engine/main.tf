@@ -45,9 +45,11 @@ resource "google_storage_bucket_object" "sync_main" {
   source = "${path.module}/../../sync/src/main.py"
 }
 
-# The paper-trading modules beside main.py (seed.py, paper.py, ...). The VM
-# pulls them by hand, like main.py; bootstrap.sh is left alone because a change
-# to the startup script would make Terraform replace the VM.
+# The paper-trading modules beside main.py (seed.py, paper.py, ...). A release
+# publishes these files again with a manifest (sync/publish.sh), and the VM
+# installs from that (sync/pull_release.sh); these objects only seed the bucket.
+# bootstrap.sh is left alone because a change to the startup script would make
+# Terraform replace the VM.
 resource "google_storage_bucket_object" "sync_src" {
   for_each = setsubtract(fileset("${path.module}/../../sync/src", "*.py"), ["main.py"])
   name     = "sync/${each.value}"
