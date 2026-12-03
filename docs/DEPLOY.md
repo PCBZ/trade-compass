@@ -3,7 +3,9 @@
 `terraform/deploy.sh` provisions everything once. After that, pushing a `v*` tag
 applies `terraform/bootstrap` (project APIs and the deployer's own roles) and
 then both Cloud Run modules, via
-[`deploy.yml`](../.github/workflows/deploy.yml). The VM and Atlas stay manual.
+[`deploy.yml`](../.github/workflows/deploy.yml). The VM and Atlas stay manual:
+after a release that changes `sync/`, run
+[`update_sync.sh`](../terraform/compute_engine/update_sync.sh) to deliver it to the VM.
 
 ## Releasing
 

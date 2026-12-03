@@ -147,6 +147,17 @@ sudo systemctl start moomoo-opend && sudo bash /opt/trade-compass/sync/setup_cro
 **Do not skip `setup_cron.sh`.** Nothing else installs the cron, and without it holdings
 freeze at the last push. Re-check `sudo crontab -l` after any VM recreate.
 
+### After a release that changes `sync/`
+
+A release does not reach the VM (#105). From a clean checkout of the release, run:
+
+```bash
+bash terraform/compute_engine/update_sync.sh
+```
+
+It uploads the sync code to the bucket, pulls it onto the VM, reinstalls the cron jobs
+and checks that every file matches. `--check` only compares.
+
 ## Local development
 
 ```bash
