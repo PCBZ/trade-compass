@@ -177,12 +177,17 @@ async def portfolio_agent(state: AnalysisState) -> dict:
                 }
             )
         except Exception as exc:  # noqa: BLE001
+            # decision_agent swallows its own failures, so reaching here means
+            # the graph itself broke for this holding. Same rule as there: the
+            # repr goes to the log, the sweep shows something readable.
+            log.warning("%s: sweep step failed: %r", ticker, exc)
             verdicts.append(
                 {
                     "ticker": ticker,
                     "verdict": "INSUFFICIENT_DATA",
                     "confidence": "low",
-                    "thesis": f"Analysis failed: {exc}",
+                    "thesis": "Could not analyse this one right now. "
+                    "Try again in a few minutes.",
                 }
             )
 

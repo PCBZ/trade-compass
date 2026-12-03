@@ -119,7 +119,10 @@ async def test_when_every_model_fails_the_decision_is_insufficient_data(
 
     d = out["decision"]
     assert d["verdict"] == "INSUFFICIENT_DATA"
-    assert d["thesis"].startswith("Analysis failed:")
+    # The thesis is rendered into the Telegram message, so it must not carry
+    # the provider's error; the code stays in the log.
+    assert "429" not in d["thesis"]
+    assert "Could not analyse this one right now" in d["thesis"]
     # The failed verdict still reaches the decision log.
     record = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert record["verdict"] == "INSUFFICIENT_DATA"

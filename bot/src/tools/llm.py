@@ -5,11 +5,15 @@ Available models are defined in bot/config.json.
 Default model is whichever entry has "default": true in config.json.
 
 The free tier is rate-limited per model, so one model can answer 429 while
-another still has quota — hence `ainvoke_with_fallback`.
+another still has quota — hence `ainvoke_with_fallback`. The same tier is also
+preempted when the provider runs hot, which arrives as a 5xx and clears on its
+own, so that case is retried rather than failed over.
 """
 
+import asyncio
 import logging
 import os
+import re
 from typing import Any, Type
 
 from langchain_openai import ChatOpenAI
@@ -62,10 +66,35 @@ def _fallback_order(preferred: str | None) -> list[str]:
     """
     ids = get_model_ids()
     if preferred and preferred not in ids:
-        log.info("ignoring saved model %s: not configured", preferred)
+        log.warning("ignoring saved model %s: not configured", preferred)
         preferred = None
     preferred = preferred or get_default_model_id()
     return [preferred] + [m for m in ids if m != preferred]
+
+
+# A 5xx is the provider's capacity, not our quota: the same model usually
+# answers a moment later. 429 and 404 are different — an exhausted free-tier
+# quota stays exhausted until it resets, and a retired model answers 404
+# forever — so those fall straight through to the next model.
+_TRANSIENT = frozenset({500, 502, 503, 504})
+
+# One retry per model. A portfolio sweep runs holdings sequentially inside a
+# 300s request, so the retry budget has to stay well under that: three models
+# at one retry each adds at most 3 x _RETRY_DELAY per holding.
+_RETRY_DELAY = 2.0
+
+
+def _status_of(exc: Exception) -> int | None:
+    """The HTTP status behind a provider error, when it carries one.
+
+    The SDK puts it on the exception; a wrapped or re-raised error may only
+    have it in the message, hence the fallback to the text.
+    """
+    code = getattr(exc, "status_code", None)
+    if isinstance(code, int):
+        return code
+    m = re.search(r"Error code: (\d{3})", str(exc))
+    return int(m.group(1)) if m else None
 
 
 async def ainvoke_with_fallback(
@@ -75,9 +104,16 @@ async def ainvoke_with_fallback(
 ) -> Any:
     """Invoke the preferred model, falling through the rest if it fails.
 
-    Retrying the same model is usually pointless: an exhausted free-tier quota
-    stays exhausted until it resets, and a retired model answers 404 forever.
-    Another model's quota is the thing likely to work right now.
+    How a failure is handled depends on what it is. A 5xx is the provider
+    running hot, so the same model is retried once after a short pause — the
+    free tier is preempted under load and usually answers on the second ask.
+    Anything else moves on: an exhausted quota stays exhausted until it resets,
+    and a retired model answers 404 forever, so another model's quota is the
+    thing likely to work right now.
+
+    Falling through on a 5xx without retrying spends the other models' quota on
+    a failure that would have cleared on its own, which is how one busy model
+    used to take the whole chain down with it.
 
     Raises the last error if every configured model fails.
     """
@@ -85,13 +121,26 @@ async def ainvoke_with_fallback(
     last: Exception | None = None
 
     for i, model in enumerate(models):
-        try:
-            result = await get_llm(model, output_schema).ainvoke(prompt)
-            if i:
-                log.warning("answered by fallback model %s", model)
-            return result
-        except Exception as exc:  # noqa: BLE001 — any failure is worth a fallback
-            log.warning("model %s failed: %r", model, exc)
-            last = exc
+        for attempt in range(2):
+            try:
+                result = await get_llm(model, output_schema).ainvoke(prompt)
+                if attempt:
+                    log.warning("model %s answered on retry", model)
+                if i:
+                    log.warning("answered by fallback model %s", model)
+                return result
+            except Exception as exc:  # noqa: BLE001 — any failure is worth a fallback
+                last = exc
+                if attempt == 0 and _status_of(exc) in _TRANSIENT:
+                    log.warning(
+                        "model %s answered %s, retrying it in %.0fs",
+                        model,
+                        _status_of(exc),
+                        _RETRY_DELAY,
+                    )
+                    await asyncio.sleep(_RETRY_DELAY)
+                    continue
+                log.warning("model %s failed: %r", model, exc)
+                break
 
     raise last if last else RuntimeError("no LLM models configured")
