@@ -14,7 +14,8 @@
 #   3. checks that every file on the VM has the same hash as here, and that
 #      the crontab has the position sync, the executor and the valuation.
 #
-# --check skips 1 and 2: it only compares the VM with this checkout.
+# --check skips 1 and 2: it only compares the VM with this checkout. Both
+# modes refuse uncommitted changes in sync/.
 #
 # The VM is never recreated. Reads GCP_PROJECT_ID from the repository's .env,
 # like deploy.sh.
@@ -38,7 +39,7 @@ fi
 PROJECT="${GCP_PROJECT_ID:?GCP_PROJECT_ID is not set (in the environment or .env)}"
 BUCKET="trade-compass-tfstate-${PROJECT}"
 INSTANCE="trade-compass"
-ZONE="$(sed -nE 's/^zone *= *"([^"]+)".*/\1/p' "${SCRIPT_DIR}/terraform.tfvars" 2>/dev/null || true)"
+ZONE="$(sed -nE 's/^[[:space:]]*zone[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "${SCRIPT_DIR}/terraform.tfvars" 2>/dev/null || true)"
 ZONE="${ZONE:-us-west1-b}"
 REMOTE_DIR="/opt/trade-compass/sync"
 
@@ -60,12 +61,14 @@ local_md5() {
 
 echo "=== ${#PY_FILES[@]} .py files in sync/src: ${PY_FILES[*]}"
 
+# Both modes compare the VM with a commit, never with work in progress.
+if [ -n "$(git -C "${ROOT_DIR}" status --porcelain -- sync)" ]; then
+  echo "sync/ has uncommitted changes; use a clean checkout." >&2
+  exit 1
+fi
+echo "=== sync/ at $(git -C "${ROOT_DIR}" describe --tags --always)"
+
 if [ "${MODE}" = "update" ]; then
-  if [ -n "$(git -C "${ROOT_DIR}" status --porcelain -- sync)" ]; then
-    echo "sync/ has uncommitted changes; deploy from a clean checkout." >&2
-    exit 1
-  fi
-  echo "=== Deploying sync/ at $(git -C "${ROOT_DIR}" describe --tags --always)"
 
   echo "=== 1. Upload to gs://${BUCKET}/sync (Terraform, bucket objects only)"
   cd "${SCRIPT_DIR}"
@@ -89,14 +92,25 @@ mode="$1"; bucket="$2"; shift 2
 dir=/opt/trade-compass/sync
 if [ "$mode" = "update" ]; then
   echo "=== 2. Pull onto the VM" >&2
-  old_req="$(md5sum "$dir/requirements.txt" 2>/dev/null | cut -d' ' -f1 || true)"
+  # Download everything first, then move it in: a failed download leaves the
+  # files the cron jobs run untouched, never a new execute.py beside a
+  # missing module. The staging directory is beside them, so each move is a
+  # rename.
+  stage="$(mktemp -d "$dir/.staging.XXXXXX")"
+  trap 'rm -rf "$stage"' EXIT
   for f in "$@"; do
-    gsutil -q cp "gs://$bucket/sync/$f" "$dir/$f" || { echo "MISSING in bucket: $f" >&2; exit 1; }
+    gsutil -q cp "gs://$bucket/sync/$f" "$stage/$f" || { echo "MISSING in bucket: $f" >&2; exit 1; }
   done
+  for f in "$@"; do mv -f "$stage/$f" "$dir/$f"; done
   chmod +x "$dir/setup_cron.sh"
-  if [ "$(md5sum "$dir/requirements.txt" | cut -d' ' -f1)" != "$old_req" ]; then
-    echo "=== requirements.txt changed: reinstalling" >&2
+  # Remember what was installed, not what was downloaded, so a failed install
+  # is retried on the next run.
+  installed="$dir/.requirements.installed"
+  req="$(md5sum "$dir/requirements.txt" | cut -d' ' -f1)"
+  if [ "$req" != "$(cat "$installed" 2>/dev/null || true)" ]; then
+    echo "=== Installing requirements.txt" >&2
     /opt/trade-compass/venv/bin/pip install -q -r "$dir/requirements.txt" >&2
+    echo "$req" > "$installed"
   fi
   echo "=== Reinstalling the cron jobs" >&2
   bash "$dir/setup_cron.sh" >&2
@@ -124,9 +138,10 @@ for f in "${FILES[@]}"; do
   fi
 done
 
-CRON="$(sed -n '/^--- crontab$/,$p' <<<"${OUTPUT}" | tail -n +2)"
+# Active entries only: a commented-out job does not run.
+CRON="$(sed -n '/^--- crontab$/,$p' <<<"${OUTPUT}" | tail -n +2 | grep -Ev '^[[:space:]]*(#|$)' || true)"
 for script in main.py execute.py report.py; do
-  n="$(grep -c "${REMOTE_DIR}/${script}" <<<"${CRON}" || true)"
+  n="$(grep -cF "${REMOTE_DIR}/${script}" <<<"${CRON}" || true)"
   if [ "${n}" -gt 0 ]; then
     echo "  ok       cron: ${n} line(s) for ${script}"
   else
@@ -140,4 +155,4 @@ if [ "${failed}" -ne 0 ]; then
   [ "${MODE}" = "check" ] && echo "Run without --check to update it." >&2
   exit 1
 fi
-echo "The VM matches this checkout. Check the logs after the next session (#104, step 6)."
+echo "The VM matches this checkout. Check the logs after the next session (#104)."
