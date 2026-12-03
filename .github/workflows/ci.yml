@@ -30,19 +30,6 @@ jobs:
       - name: Validate cloud_run
         run: cd terraform/cloud_run && terraform init -backend=false && terraform validate
 
-  shell:
-    name: Shell
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install bats
-        run: sudo apt-get update -q && sudo apt-get install -y -q bats
-
-      # The release scripts the VM runs (#105), against stubs: no GCP.
-      - name: Test sync scripts
-        run: bats sync/tests
-
   python:
     name: Python
     runs-on: ubuntu-latest
@@ -107,3 +94,10 @@ jobs:
         uses: ludeeus/action-shellcheck@2.0.0
         with:
           scandir: "./terraform"
+
+      - name: Install bats
+        run: sudo apt-get update -q && sudo apt-get install -y -q bats
+
+      # The release scripts the VM runs (#105), against stubs: no GCP.
+      - name: Test sync scripts
+        run: bats sync/tests
