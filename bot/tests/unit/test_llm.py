@@ -171,6 +171,16 @@ def instant(monkeypatch):
     monkeypatch.setattr(llm, "_RETRY_DELAY", 0)
 
 
+def test_the_sdk_does_not_retry_underneath_the_wrapper(monkeypatch):
+    """The SDK retries 429 and 5xx twice by default, which put three requests
+    behind every call and re-asked a quota already known to be gone.
+
+    Builds a real client — no request is made, only its retry count read.
+    """
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    assert llm.get_llm(get_model_ids()[0]).max_retries == 0
+
+
 def test_a_status_on_the_exception_is_used():
     assert llm._status_of(_ProviderError(503)) == 503
 
@@ -238,3 +248,36 @@ async def test_every_model_running_hot_retries_each_once_then_raises(scripted, i
         await ainvoke_with_fallback("p", object, preferred=ids[0])
 
     assert scripted == [m for m in ids for _ in range(2)]
+
+
+class _Dropped(Exception):
+    """A transport failure, shaped like the SDK's: no HTTP status at all."""
+
+
+_Dropped.__name__ = "APIConnectionError"
+
+
+def test_a_transport_failure_counts_as_transient_though_it_has_no_status():
+    exc = _Dropped("connection reset")
+    assert llm._status_of(exc) is None
+    assert llm._is_transient(exc)
+
+
+def test_a_quota_failure_is_not_transient():
+    assert not llm._is_transient(_ProviderError(429))
+
+
+def test_a_plain_error_is_not_transient():
+    assert not llm._is_transient(RuntimeError("something else"))
+
+
+async def test_a_transport_failure_retries_the_same_model(scripted, instant):
+    """It lost the SDK's retry when max_retries went to 0, so the wrapper owes
+    it one."""
+    first = get_model_ids()[0]
+    scripted.outcomes[first] = [_Dropped("connection reset")]
+
+    result = await ainvoke_with_fallback("p", object, preferred=first)
+
+    assert result == f"answer from {first}"
+    assert scripted == [first, first]

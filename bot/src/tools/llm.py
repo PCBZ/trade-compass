@@ -48,6 +48,12 @@ def get_llm(
         openai_api_key=os.environ.get("GEMINI_API_KEY", ""),
         openai_api_base=get_llm_base_url(),
         temperature=0.2,  # low temperature for consistent financial analysis
+        # The SDK retries 408, 409, 429 and 5xx twice of its own accord. That
+        # put three HTTP requests behind every call this wrapper made — a 429
+        # was re-asked twice against a quota already known to be gone, and the
+        # "fall straight through" below never reached the wire. Retries belong
+        # to ainvoke_with_fallback, which can tell the two cases apart.
+        max_retries=0,
     )
 
     if output_schema is not None:
@@ -76,7 +82,22 @@ def _fallback_order(preferred: str | None) -> list[str]:
 # answers a moment later. 429 and 404 are different — an exhausted free-tier
 # quota stays exhausted until it resets, and a retired model answers 404
 # forever — so those fall straight through to the next model.
-_TRANSIENT = frozenset({500, 502, 503, 504})
+_TRANSIENT_STATUS = frozenset({500, 502, 503, 504})
+
+# A dropped connection or a timeout carries no HTTP status and is every bit as
+# transient as a 5xx. Matched by name, not by type: the SDK is a transitive
+# dependency here, and the failure surfaces as either its error or httpx's.
+_TRANSIENT_ERRORS = frozenset(
+    {
+        "APIConnectionError",
+        "APITimeoutError",
+        "ConnectError",
+        "ConnectTimeout",
+        "ReadTimeout",
+        "RemoteProtocolError",
+        "TimeoutException",
+    }
+)
 
 # One retry per model. A portfolio sweep runs holdings sequentially inside a
 # 300s request, so the retry budget has to stay well under that: three models
@@ -95,6 +116,13 @@ def _status_of(exc: Exception) -> int | None:
         return code
     m = re.search(r"Error code: (\d{3})", str(exc))
     return int(m.group(1)) if m else None
+
+
+def _is_transient(exc: Exception) -> bool:
+    """Worth asking this model again, rather than spending another's quota."""
+    if _status_of(exc) in _TRANSIENT_STATUS:
+        return True
+    return any(c.__name__ in _TRANSIENT_ERRORS for c in type(exc).__mro__)
 
 
 async def ainvoke_with_fallback(
@@ -131,11 +159,11 @@ async def ainvoke_with_fallback(
                 return result
             except Exception as exc:  # noqa: BLE001 — any failure is worth a fallback
                 last = exc
-                if attempt == 0 and _status_of(exc) in _TRANSIENT:
+                if attempt == 0 and _is_transient(exc):
                     log.warning(
-                        "model %s answered %s, retrying it in %.0fs",
+                        "model %s hit %s, retrying it in %.0fs",
                         model,
-                        _status_of(exc),
+                        _status_of(exc) or type(exc).__name__,
                         _RETRY_DELAY,
                     )
                     await asyncio.sleep(_RETRY_DELAY)
