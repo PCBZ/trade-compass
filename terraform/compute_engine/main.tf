@@ -43,18 +43,30 @@ resource "google_storage_bucket_object" "sync_main" {
   name   = "sync/main.py"
   bucket = local.bucket_name
   source = "${path.module}/../../sync/src/main.py"
+
+  lifecycle {
+    ignore_changes = all
+  }
 }
 
-# The paper-trading modules beside main.py (seed.py, paper.py, ...). A release
-# publishes these files again with a manifest (sync/publish.sh), and the VM
-# installs from that (sync/pull_release.sh); these objects only seed the bucket.
+# The paper-trading modules beside main.py (seed.py, paper.py, ...).
 # bootstrap.sh is left alone because a change to the startup script would make
 # Terraform replace the VM.
+#
+# These sync/ objects only seed the bucket for a new VM: Terraform creates them
+# and never updates them (ignore_changes). A release owns them after that: it
+# publishes the files with a manifest (sync/publish.sh) and the VM installs from
+# it (sync/pull_release.sh). If an apply rewrote them from an older checkout,
+# they would no longer match the manifest and the release would not install.
 resource "google_storage_bucket_object" "sync_src" {
   for_each = setsubtract(fileset("${path.module}/../../sync/src", "*.py"), ["main.py"])
   name     = "sync/${each.value}"
   bucket   = local.bucket_name
   source   = "${path.module}/../../sync/src/${each.value}"
+
+  lifecycle {
+    ignore_changes = all
+  }
 }
 
 resource "google_storage_bucket_object" "sync" {
@@ -62,6 +74,10 @@ resource "google_storage_bucket_object" "sync" {
   name     = "sync/${each.value}"
   bucket   = local.bucket_name
   source   = "${path.module}/../../sync/${each.value}"
+
+  lifecycle {
+    ignore_changes = all
+  }
 }
 
 # ── Grant VM SA read access to sync/ prefix only ─────────────

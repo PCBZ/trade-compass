@@ -104,6 +104,14 @@ install_old_release() {
   grep -qx "$(md5_of "${SYNC}/setup_cron.sh") setup_cron.sh" "${manifest}"
 }
 
+@test "a file that cannot be hashed stops the publish before any upload" {
+  echo 'exit 1' | stub md5sum
+  echo 'exit 1' | stub md5
+  run publish
+  [ "${status}" -ne 0 ]
+  [ -z "$(calls)" ]
+}
+
 # ── pull_release.sh ───────────────────────────────────────────────────────────
 
 @test "a new release is installed with its cron jobs" {
@@ -179,12 +187,13 @@ install_old_release() {
   [ "$(snapshot)" = "${before}" ]
 }
 
-@test "a failed install is retried on the next run" {
+@test "a failed install changes nothing and is retried on the next run" {
   publish v1
   touch "${PIP_FAIL}"
   run pull
   [ "${status}" -ne 0 ]
   [ ! -e "${VM_DIR}/.manifest" ]
+  [ ! -e "${VM_DIR}/fees.py" ] # nothing swapped in
 
   rm "${PIP_FAIL}"
   calls >/dev/null

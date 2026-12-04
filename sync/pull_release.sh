@@ -10,10 +10,11 @@
 #   1. reads the manifest; if it matches the installed one, stops quietly;
 #   2. downloads every file it names into a staging directory and checks each
 #      MD5, so nothing is swapped in until the whole release is there;
-#   3. holding the executor's lock, so no executor run starts half-updated,
-#      moves the files in, installs requirements.txt if it changed, and
-#      reruns setup_cron.sh;
-#   4. records the manifest as installed, last, so any failure above is
+#   3. installs the staged requirements.txt if it changed, before touching the
+#      live files, so a failed install leaves the old release running;
+#   4. holding the executor's lock, so no executor run starts half-updated,
+#      moves the files in and reruns setup_cron.sh;
+#   5. records the manifest as installed, last, so any failure above is
 #      retried on the next run.
 
 set -euo pipefail
@@ -74,6 +75,19 @@ for name in "${NAMES[@]}"; do
   fi
 done
 
+# Requirements first, from the staged file: a failed install exits with the
+# old release untouched, and a slow one does not hold the executor's lock.
+# What was installed is remembered, not what was downloaded, so a failed
+# install is retried on the next run.
+if [ -f "${STAGE}/requirements.txt" ]; then
+  req="$(md5sum "${STAGE}/requirements.txt" | cut -d' ' -f1)"
+  if [ "${req}" != "$(cat "${DIR}/.requirements.installed" 2>/dev/null || true)" ]; then
+    log "Installing requirements.txt"
+    "${VENV}/bin/pip" install -q -r "${STAGE}/requirements.txt"
+    echo "${req}" >"${DIR}/.requirements.installed"
+  fi
+fi
+
 # Swap under the executor's lock. The executor skips a tick while it is held,
 # which is harmless; flock is absent only off the VM (tests).
 if command -v flock >/dev/null; then
@@ -84,17 +98,6 @@ for name in "${NAMES[@]}"; do
   mv -f "${STAGE}/${name}" "${DIR}/${name}"
 done
 chmod +x "${DIR}"/*.sh
-
-# Remember what was installed, not what was downloaded, so a failed install
-# is retried on the next run.
-if [ -f "${DIR}/requirements.txt" ]; then
-  req="$(md5sum "${DIR}/requirements.txt" | cut -d' ' -f1)"
-  if [ "${req}" != "$(cat "${DIR}/.requirements.installed" 2>/dev/null || true)" ]; then
-    log "Installing requirements.txt"
-    "${VENV}/bin/pip" install -q -r "${DIR}/requirements.txt"
-    echo "${req}" >"${DIR}/.requirements.installed"
-  fi
-fi
 
 bash "${DIR}/setup_cron.sh" >/dev/null
 

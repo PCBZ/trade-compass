@@ -27,7 +27,10 @@ MANIFEST="$(mktemp)"
 trap 'rm -f "${MANIFEST}"' EXIT
 echo "version ${VERSION}" >"${MANIFEST}"
 for f in "${FILES[@]}"; do
-  echo "$(md5_of "${f}") $(basename "${f}")" >>"${MANIFEST}"
+  # Assigned first: inside echo's arguments a failed hash would not stop the
+  # script, and the manifest would get an empty checksum.
+  sum="$(md5_of "${f}")"
+  echo "${sum} $(basename "${f}")" >>"${MANIFEST}"
 done
 
 echo "Publishing sync ${VERSION} to gs://${BUCKET}/sync/ (${#FILES[@]} files)"

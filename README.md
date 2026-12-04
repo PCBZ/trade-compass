@@ -144,7 +144,8 @@ Edit `OpenD.xml` with your login, then:
 sudo systemctl start moomoo-opend
 ```
 
-Then, back on your machine, install the sync code and its cron jobs:
+Then, back on your machine and from the repository root (not `terraform/`), install the
+sync code and its cron jobs:
 
 ```bash
 bash terraform/compute_engine/update_sync.sh
