@@ -141,22 +141,21 @@ gcloud compute ssh trade-compass --zone us-west1-b
 Edit `OpenD.xml` with your login, then:
 
 ```bash
-sudo systemctl start moomoo-opend && sudo bash /opt/trade-compass/sync/setup_cron.sh
+sudo systemctl start moomoo-opend
 ```
 
-**Do not skip `setup_cron.sh`.** Nothing else installs the cron, and without it holdings
-freeze at the last push. Re-check `sudo crontab -l` after any VM recreate.
-
-### After a release that changes `sync/`
-
-A release does not reach the VM (#105). From a clean checkout of the release, run:
+Then, back on your machine and from the repository root (not `terraform/`), install the
+sync code and its cron jobs:
 
 ```bash
 bash terraform/compute_engine/update_sync.sh
 ```
 
-It uploads the sync code to the bucket, pulls it onto the VM, reinstalls the cron jobs
-and checks that every file matches. `--check` only compares.
+**Do not skip `update_sync.sh`.** The bootstrap copies only the position sync. This
+script installs the rest, the cron jobs, and the release check: from then on, every
+release reaches the VM within 10 minutes, with no step of yours. Without the cron,
+holdings freeze at the last push. Run it again after any VM recreate; `--check` only
+compares the VM with your checkout.
 
 ## Local development
 
@@ -174,6 +173,8 @@ Tests:
 ```bash
 cd api && pytest tests/ -v
 cd bot && pytest tests/unit tests/integration -v --cov=src --cov-report=term-missing
+cd sync && pytest tests -v
+bats sync/tests   # the VM's release scripts; brew install bats-core
 ```
 
 CI runs these offline. The `bot/tests/test_*.py` files call the real APIs and need a
